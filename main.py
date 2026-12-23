@@ -1,48 +1,59 @@
 #!/usr/bin/env python3
-"""Write the Cat Crime Scene entry picture to the output path.
+"""Emit the bundled wordless cat picture as the competition entry.
 
-The picture ships beside this file as ``entry.png`` (1024x1024, wordless).
-Destination priority: ``argv[1]``, then ``$MAKEFUN_OUTPUT_DIR/entry.png``,
-then ``/output/entry.png``. The PNG header is checked before copying so a
-corrupt asset fails loudly instead of producing an invalid entry.
+The artwork lives next to this script.  It is validated as a whole
+1024 by 1024 PNG within the size cap, then copied byte for byte to
+the requested destination.
 """
 
 import os
-import struct
 import sys
 from pathlib import Path
 
-PNG_MAGIC = b"\x89PNG\r\n\x1a\n"
-WANT = (1024, 1024)
-ASSET = Path(__file__).resolve().parent / "entry.png"
-MAX_BYTES = 1_048_576
+SIGNATURE = bytes((137, 80, 78, 71, 13, 10, 26, 10))
+SIDE = 1024
+CAP = 1024 * 1024
+HERE = Path(__file__).resolve().parent
 
 
-def destination(argv):
-    if len(argv) > 1:
-        return Path(argv[1])
+def load_picture():
+    """Return the artwork bytes after checking the PNG header."""
+    blob = (HERE / "entry.png").read_bytes()
+    if len(blob) > CAP:
+        raise SystemExit("entry picture exceeds the one-mebibyte cap")
+    if len(blob) < 33 or not blob.startswith(SIGNATURE):
+        raise SystemExit("entry picture lacks a PNG signature")
+    if blob[12:16] != b"IHDR":
+        raise SystemExit("entry picture lacks an IHDR chunk")
+    width = int.from_bytes(blob[16:20], "big")
+    height = int.from_bytes(blob[20:24], "big")
+    if (width, height) != (SIDE, SIDE):
+        raise SystemExit(f"entry picture is {width}x{height}, expected 1024x1024")
+    ihdr_length = int.from_bytes(blob[8:12], "big")
+    if ihdr_length != 13:
+        raise SystemExit("entry picture has a malformed IHDR chunk")
+    if blob[24] != 8 or blob[25] not in (2, 6):
+        raise SystemExit("entry picture is not 8-bit RGB or RGBA")
+    return blob
+
+
+def target_path(arguments):
+    """Pick argv[1], else the output folder from the environment."""
+    if len(arguments) > 1:
+        return Path(arguments[1])
     folder = os.environ.get("MAKEFUN_OUTPUT_DIR")
-    return Path(folder) / "entry.png" if folder else Path("/output/entry.png")
+    if folder:
+        return Path(folder) / "entry.png"
+    return Path("/output/entry.png")
 
 
-def check(data):
-    if len(data) > MAX_BYTES:
-        raise SystemExit(f"entry.png is {len(data)} bytes, over the 1 MiB gate")
-    if len(data) < 24 or data[:8] != PNG_MAGIC or data[12:16] != b"IHDR":
-        raise SystemExit("entry.png is not a whole PNG")
-    size = struct.unpack(">II", data[16:24])
-    if size != WANT:
-        raise SystemExit(f"entry.png is {size[0]}x{size[1]}, want 1024x1024")
-
-
-def main(argv):
-    data = ASSET.read_bytes()
-    check(data)
-    out = destination(argv)
-    out.parent.mkdir(parents=True, exist_ok=True)
-    out.write_bytes(data)
+def run(arguments):
+    picture = load_picture()
+    destination = target_path(arguments)
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    destination.write_bytes(picture)
     return 0
 
 
 if __name__ == "__main__":
-    sys.exit(main(sys.argv))
+    raise SystemExit(run(sys.argv))
